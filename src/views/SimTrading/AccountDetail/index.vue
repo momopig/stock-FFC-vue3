@@ -2000,7 +2000,7 @@
                   "
                 >
                   <el-table-column
-                    v-if="canDeleteActivityTrade"
+                    v-if="isQmtAccount && canDeleteActivityTrade"
                     type="selection"
                     width="48"
                   />
@@ -2165,6 +2165,13 @@
                     }}</template>
                   </el-table-column>
                   <el-table-column
+                    v-if="isSimulatedAccount"
+                    prop="manual_note"
+                    label="人工备注"
+                    min-width="140"
+                    show-overflow-tooltip
+                  />
+                  <el-table-column
                     v-if="canOperateActivityTrades"
                     label="操作"
                     width="170"
@@ -2175,17 +2182,17 @@
                         v-if="canUpdateActivityTrade"
                         link
                         type="primary"
-                        :disabled="!canOperateActivityRow(scope.row)"
+                        :disabled="!canEditActivityTradeRow(scope.row)"
                         @click="openTradeEditDialog(scope.row)"
-                        >编辑</el-button
+                        >{{ isSimulatedAccount ? '编辑备注' : '编辑' }}</el-button
                       >
                       <el-button
                         v-if="canDeleteActivityTrade"
                         link
                         type="danger"
-                        :disabled="!canOperateActivityRow(scope.row)"
+                        :disabled="!canEditActivityTradeRow(scope.row)"
                         @click="deleteActivityTradeRow(scope.row)"
-                        >删除</el-button
+                        >{{ isSimulatedAccount ? '回放核查' : '删除' }}</el-button
                       >
                     </template>
                   </el-table-column>
@@ -2395,8 +2402,8 @@
                         v-if="canUpdateActivityOrder"
                         link
                         type="primary"
-                        :disabled="!canOperateActivityRow(scope.row)"
-                        @click="openOrderEditDialog(scope.row)"
+                        @click="isSimulatedAccount ? openLedgerTradeEdit(scope.row, 'order') : openOrderEditDialog(scope.row)"
+                        :disabled="isSimulatedAccount ? !canEditActivityTradeRow(scope.row) || ledgerTradeBusy : !canOperateActivityRow(scope.row)"
                         >编辑</el-button
                       >
                       <el-button
@@ -2439,15 +2446,17 @@
                     >
                   </span>
                 </template>
+                <p v-if="isSimulatedAccount && isSuperAdmin && canUpdateActivityTrade">切换计入状态会影响下次重建的盈亏统计。</p>
                 <el-table
                   :data="pagedHistoryTrades"
+                  :row-class-name="({ row }) => isSimulatedAccount && row.profit_replay_included === false ? 'replay-excluded-row' : ''"
                   border
                   @selection-change="
                     (rows) => onActivitySelectionChange('history-trades', rows)
                   "
                 >
                   <el-table-column
-                    v-if="canDeleteActivityTrade"
+                    v-if="isQmtAccount && canDeleteActivityTrade"
                     type="selection"
                     width="48"
                   />
@@ -2612,9 +2621,22 @@
                     }}</template>
                   </el-table-column>
                   <el-table-column
+                    v-if="isSimulatedAccount"
+                    prop="manual_note"
+                    label="人工备注"
+                    min-width="140"
+                    show-overflow-tooltip
+                  />
+                  <el-table-column v-if="isSimulatedAccount" label="计入状态" min-width="125">
+                    <template #default="{ row }">
+                      <el-tag :type="historyReplayStatus(row) === '不计入' ? 'warning' : 'info'">{{ historyReplayStatus(row) }}</el-tag>
+                    </template>
+                  </el-table-column>
+                  <el-table-column
                     v-if="canOperateActivityTrades"
                     label="操作"
-                    width="170"
+                    :width="isSimulatedAccount ? 390 : 170"
+                    class-name="replay-row-actions"
                     fixed="right"
                   >
                     <template #default="scope">
@@ -2622,18 +2644,24 @@
                         v-if="canUpdateActivityTrade"
                         link
                         type="primary"
-                        :disabled="!canOperateActivityRow(scope.row)"
+                        :disabled="!canEditActivityTradeRow(scope.row)"
                         @click="openTradeEditDialog(scope.row)"
-                        >编辑</el-button
+                        >{{ isSimulatedAccount ? '编辑备注' : '编辑' }}</el-button
                       >
-                      <el-button
-                        v-if="canDeleteActivityTrade"
-                        link
-                        type="danger"
-                        :disabled="!canOperateActivityRow(scope.row)"
-                        @click="deleteActivityTradeRow(scope.row)"
-                        >删除</el-button
-                      >
+                      <el-button v-if="isSimulatedAccount && isSuperAdmin && canUpdateActivityTrade" link type="primary"
+                        :disabled="!canEditActivityTradeRow(scope.row)" @click="openLedgerTradeEdit(scope.row)">编辑成交</el-button>
+                      <el-button v-if="isSimulatedAccount && isSuperAdmin && canUpdateActivityTrade" link type="warning"
+                        :disabled="historyReplayBusy || typeof scope.row.profit_replay_included !== 'boolean' || !canEditActivityTradeRow(scope.row)" @click="toggleHistoryReplay(scope.row)">
+                        {{ historyReplayStatus(scope.row) === '不计入' ? '恢复计入' : '设为不计入' }}
+                      </el-button>
+                      <el-button v-if="canDeleteActivityTrade" link type="danger"
+                        :disabled="historyReplayBusy || !canEditActivityTradeRow(scope.row)"
+                        @click="isSimulatedAccount ? reviewHistoryTradeDelete(scope.row) : deleteActivityTradeRow(scope.row)">删除</el-button>
+                      <el-button v-if="isSimulatedAccount && isSuperAdmin && canUpdateActivityTrade" link type="warning"
+                        :disabled="historyReplayBusy || typeof scope.row.profit_replay_skip_position_check !== 'boolean' || !canEditActivityTradeRow(scope.row)"
+                        @click="toggleTradePositionCheck(scope.row)">
+                        {{ scope.row.profit_replay_skip_position_check ? '恢复快照数量比对' : '忽略快照数量比对' }}
+                      </el-button>
                     </template>
                   </el-table-column>
                 </el-table>
@@ -2832,8 +2860,15 @@
           <ProfitAnalysisPanel
             v-if="currentAccount"
             :account-id="activeAccountId"
+            :account-type="detailAccount?.account_type || ''"
             :trades="trades"
             :cash-flows="cashFlows"
+            :trade-check-focus="tradeCheckFocus"
+            :trade-check-visible="activeTab === 'profit-analysis'"
+            :toggle-replay-inclusion="canUpdateActivityTrade ? toggleHistoryReplay : null"
+            :edit-replay-trade="canUpdateActivityTrade ? editReplayTrade : null"
+            :toggle-position-check="canUpdateActivityTrade ? toggleTradePositionCheck : null"
+            :review-trade-delete="canDeleteActivityTrade ? reviewHistoryTradeDelete : null"
             :is-super-admin="isSuperAdmin"
             :can-update-daily-stock="canUpdateActivityTrade"
             :can-delete-daily-stock="canDeleteActivityTrade"
@@ -3063,13 +3098,41 @@
         </template>
       </el-dialog>
 
+      <el-dialog v-model="ledgerTradeEditVisible" :title="ledgerTradeForm.source === 'order' ? '更正历史委托（联动成交）' : '更正历史成交（联动委托）'" width="min(780px, 95vw)"
+        :close-on-click-modal="false" :close-on-press-escape="!ledgerTradeBusy" :show-close="!ledgerTradeBusy">
+        <el-alert :title="ledgerTradeForm.orderOnly
+          ? '该委托没有关联成交，保存只修改委托。'
+          : '保存会联动修改委托、选中的成交和能明确归属的结算及费用流水，并重算金额和手续费。不修改实时资金、持仓或已生成的盈亏。'"
+          type="warning" :closable="false" show-icon />
+        <el-form :model="ledgerTradeForm" label-width="115px" :disabled="ledgerTradeBusy">
+          <el-form-item v-if="ledgerOrderFills.length > 1" label="选择成交">
+            <el-select v-model="ledgerTradeForm.trade_id" placeholder="请选择本次要更正的成交" @change="selectLedgerOrderFill">
+              <el-option v-for="fill in ledgerOrderFills" :key="fill.id" :value="fill.id"
+                :label="`${fill.trade_no} · ${formatDateTime(fill.traded_time)} · ${fill.fill_quantity} 股 / ${fill.fill_price}`" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="买卖方向">
+            <el-select v-model="ledgerTradeForm.direction"><el-option label="买入" value="BUY" /><el-option label="卖出" value="SELL" /></el-select>
+          </el-form-item>
+          <el-form-item :label="ledgerTradeForm.orderOnly ? '委托数量' : '成交数量'"><el-input v-model="ledgerTradeForm.fill_quantity" inputmode="numeric" /></el-form-item>
+          <el-form-item :label="ledgerTradeForm.orderOnly ? '委托价格' : '成交价格'"><el-input v-model="ledgerTradeForm.fill_price" inputmode="decimal" /></el-form-item>
+          <el-form-item label="更正原因"><el-input v-model="ledgerTradeForm.reason" type="textarea" maxlength="1000" /></el-form-item>
+        </el-form>
+        <el-alert v-if="ledgerTradeError" :title="ledgerTradeError" type="error" :closable="false" show-icon />
+        <template #footer>
+          <el-button :disabled="ledgerTradeBusy" @click="ledgerTradeEditVisible = false">取消</el-button>
+          <el-button type="primary" :loading="ledgerTradeBusy"
+            :disabled="ledgerOrderFills.length > 1 && !ledgerTradeForm.trade_id" @click="submitLedgerTradeEdit">保存</el-button>
+        </template>
+      </el-dialog>
+
       <el-dialog
         v-model="activityEditDialogVisible"
-        :title="activityEditType === 'order' ? '编辑委托记录' : '编辑成交记录'"
+        :title="activityEditType === 'simulated-note' ? '编辑模拟成交备注' : activityEditType === 'order' ? '编辑委托记录' : '编辑成交记录'"
         width="720px"
       >
         <el-form label-width="110px">
-          <el-form-item label="QMT合同编号">
+          <el-form-item v-if="activityEditType !== 'simulated-note'" label="QMT合同编号">
             <el-input
               v-model="activityEditForm.broker_order_id"
               placeholder="为空时可清空为 null"
@@ -3083,7 +3146,10 @@
               clearable
             />
           </el-form-item>
-          <el-form-item label="交易原因">
+          <el-form-item v-if="activityEditType === 'simulated-note'" label="人工备注">
+            <el-input v-model="activityEditForm.manual_note" type="textarea" :rows="5" maxlength="1000" show-word-limit placeholder="只更新备注，留空清除；不改变原始交易原因或账本" />
+          </el-form-item>
+          <el-form-item v-else label="交易原因">
             <el-input
               v-model="activityEditForm.trade_reason"
               type="textarea"
@@ -3138,6 +3204,9 @@ import {
   deleteSimTradingManualCashFlow,
   deleteSimTradingActivityOrder,
   deleteSimTradingActivityTrade,
+  reviewSimTradingTradeDelete,
+  updateSimTradingTradeReplayInclusion,
+  updateSimTradingTradePositionCheck,
   generateSimTradingAccountChipPrices,
   getSimTradingAccountActivity,
   depositSimTradingAccount,
@@ -3157,6 +3226,9 @@ import {
   updateSimTradingAccount,
   updateSimTradingActivityOrder,
   updateSimTradingActivityTrade,
+  editSimTradingTradeLedger,
+  editSimTradingOrderLedger,
+  listSimTradingOrderLedgerFills,
   updateSimTradingManualCashFlow,
   updateSimTradingMaxAvailableCashSettings,
   updateSimTradingPosition,
@@ -3192,6 +3264,7 @@ const cashFlows = ref([]);
 const activityDiagnostics = ref(null);
 const queryDiagnosticsCollapse = ref([]);
 const activeQueryTab = ref('today-orders');
+const historyReplayBusy = ref(false);
 const activeQmtReconcileTab = ref('auto');
 const strategyLogJumpSignal = ref(null);
 const selectedOpenOrderIds = ref([]);
@@ -3216,11 +3289,23 @@ const frozenCashDetailVisible = ref(false);
 const frozenCashDetailLoading = ref(false);
 const frozenCashOrderItems = ref([]);
 const activityEditDialogVisible = ref(false);
+const ledgerTradeEditVisible = ref(false);
+const ledgerTradeBusy = ref(false);
+const ledgerOrderFills = ref([]);
+const ledgerTradeError = ref('');
+const ledgerTradeForm = reactive({});
+let resolveReplayTradeEdit;
+watch(ledgerTradeEditVisible, (visible) => {
+  if (!visible) finishReplayTradeEdit(false);
+}, { flush: 'sync' });
 const activityEditSubmitting = ref(false);
 const activityBatchDeleteLoading = ref(false);
 const activityEditType = ref('order');
+const tradeCheckFocus = ref(null); // 把所选成交定位到当前账号的回放核查，不自动提交。
 const activityEditForm = reactive({
   id: 0,
+  account_id: 0,
+  manual_note: '',
   broker_order_id: '',
   broker_deal_id: '',
   trade_reason: '',
@@ -3250,6 +3335,12 @@ let positionQuoteRefreshTimer = null;
 let accountTabsSortable = null;
 let silentRefreshRunning = false;
 let syncingWorkspace = false;
+// 合并页面刷新请求，避免首次激活及路由切换时并发加载覆盖状态。
+let workspaceRefreshPromise = null;
+let workspaceRefreshPending = false;
+let workspaceRefreshAccountsPending = false;
+// KeepAlive 首次激活交由 mounted 加载，后续激活才强制刷新账号列表。
+let hasActivated = false;
 const accountsLastLoadedAt = ref(0);
 const activityLoadedAccountId = ref('');
 const cashFlowLoadedAccountId = ref('');
@@ -3452,7 +3543,7 @@ const activityBatchDeleteEnabled = computed(() => {
     return canDeleteActivityOrder.value;
   }
   if (['today-trades', 'history-trades'].includes(activeQueryTab.value)) {
-    return canDeleteActivityTrade.value;
+    return isQmtAccount.value && canDeleteActivityTrade.value;
   }
   return false;
 });
@@ -4938,6 +5029,13 @@ function canOperateActivityRow(row) {
   return isQmtAccount.value && isLocalStoredActivity(row);
 }
 
+function canEditActivityTradeRow(row) {
+  // 模拟成交无需 QMT 同步标记，但必须属于当前账号。
+  return isSimulatedAccount.value
+    ? isSuperAdmin.value && Number(row?.id) > 0 && isSameActiveAccount(row?.account_id)
+    : canOperateActivityRow(row);
+}
+
 function getActivityIdSet(list = []) {
   return new Set(
     (Array.isArray(list) ? list : [])
@@ -5050,6 +5148,7 @@ function openOrderEditDialog(row) {
     return;
   }
   activityEditType.value = 'order';
+  activityEditForm.account_id = Number(activeAccountId.value);
   activityEditForm.id = Number(row?.id || 0);
   activityEditForm.broker_order_id = String(row?.broker_order_id || '');
   activityEditForm.broker_deal_id = '';
@@ -5057,12 +5156,116 @@ function openOrderEditDialog(row) {
   activityEditDialogVisible.value = true;
 }
 
-function openTradeEditDialog(row) {
-  if (!canOperateActivityRow(row)) {
-    ElMessage.warning('仅支持编辑已存储到本地的QMT同步成交');
+async function openLedgerTradeEdit(row, source = 'trade') {
+  const canEdit = source === 'order' ? canUpdateActivityOrder.value : canUpdateActivityTrade.value;
+  if (!canEdit || !isSimulatedAccount.value || !canEditActivityTradeRow(row) || ledgerTradeBusy.value || ledgerTradeEditVisible.value) return false;
+  const accountId = Number(row.account_id);
+  const id = Number(row.id);
+  const fromOrder = source === 'order';
+  ledgerOrderFills.value = [];
+  if (fromOrder) {
+    ledgerTradeBusy.value = true;
+    try {
+      const res = await listSimTradingOrderLedgerFills(accountId, id);
+      if (!isSameActiveAccount(accountId)) return;
+      if (!res?.success || !Array.isArray(res.payload?.trades)) throw new Error(res?.message || '无法读取关联成交');
+      ledgerOrderFills.value = res.payload.trades;
+    } catch (error) {
+      if (isSameActiveAccount(accountId)) ElMessage.error(error?.message || '无法读取关联成交');
+      return;
+    } finally {
+      ledgerTradeBusy.value = false;
+    }
+  }
+  const orderOnly = fromOrder && ledgerOrderFills.value.length === 0;
+  const fill = fromOrder ? (ledgerOrderFills.value.length === 1 ? ledgerOrderFills.value[0] : null) : row;
+  Object.assign(ledgerTradeForm, {
+    source, id, account_id: accountId, orderOnly, trade_id: fromOrder ? fill?.id ?? null : null,
+    direction: fill?.direction ?? row.direction, reason: '',
+    fill_quantity: String(fill?.fill_quantity ?? (orderOnly ? row.order_quantity : '')),
+    fill_price: String(fill?.fill_price ?? (orderOnly ? row.order_price ?? '' : '')),
+  });
+  ledgerTradeError.value = '';
+  ledgerTradeEditVisible.value = true;
+  return true;
+}
+
+function finishReplayTradeEdit(saved) {
+  const resolve = resolveReplayTradeEdit;
+  resolveReplayTradeEdit = undefined;
+  resolve?.(saved);
+}
+
+async function editReplayTrade(row) {
+  // 与历史成交入口共用成交编辑表单及保存接口，不修改回放累计字段。
+  if (!(await openLedgerTradeEdit(row, 'trade'))) return false;
+  if (!ledgerTradeEditVisible.value) return false;
+  return new Promise((resolve) => { resolveReplayTradeEdit = resolve; });
+}
+
+function selectLedgerOrderFill(id) {
+  // 每次切换都从实际单笔成交初始化，不读取整单均价作为成交价。
+  const fill = ledgerOrderFills.value.find((row) => row.id === id);
+  if (!fill) return;
+  Object.assign(ledgerTradeForm, {
+    direction: fill.direction, fill_quantity: String(fill.fill_quantity), fill_price: String(fill.fill_price),
+  });
+  ledgerTradeError.value = '';
+}
+
+async function submitLedgerTradeEdit() {
+  const form = ledgerTradeForm;
+  const accountId = form.account_id;
+  const fromOrder = form.source === 'order';
+  const canEdit = fromOrder ? canUpdateActivityOrder.value : canUpdateActivityTrade.value;
+  if (ledgerTradeBusy.value || !isSameActiveAccount(accountId) || !isSimulatedAccount.value || !isSuperAdmin.value || !canEdit) return;
+  if (fromOrder && ledgerOrderFills.value.length > 1 && !form.trade_id) return;
+  const quantity = Number(form.fill_quantity);
+  if (!/^\d+$/.test(form.fill_quantity.trim()) || quantity <= 0 || quantity > 2147483647
+      || !/^(?:\d+(?:\.\d{1,6})?|\.\d{1,6})$/.test(form.fill_price.trim())
+      || Number(form.fill_price) <= 0 || !form.reason.trim()) {
+    ledgerTradeError.value = '请填写正整数数量、有效价格（最多六位小数）和更正原因';
     return;
   }
-  activityEditType.value = 'trade';
+  const payload = {
+    direction: form.direction, fill_quantity: quantity, fill_price: form.fill_price.trim(),
+    reason: form.reason.trim(),
+  };
+  if (fromOrder) payload.trade_id = form.trade_id;
+  ledgerTradeError.value = '';
+  ledgerTradeBusy.value = true;
+  try {
+    const editLedger = fromOrder ? editSimTradingOrderLedger : editSimTradingTradeLedger;
+    const res = await editLedger(accountId, form.id, payload);
+    if (!isSameActiveAccount(accountId)) return;
+    if (!res?.success || res.payload?.saved !== true) {
+      throw new Error(res?.message || '未收到有效的成交更正结果');
+    }
+    ElMessage.success('历史记录已保存，请重新检查交易数据');
+    for (const warning of res.payload.warnings ?? []) ElMessage.warning(warning);
+    const refresh = await Promise.allSettled([loadAccountDetail(accountId), loadLegacyTrades(accountId),
+      loadLegacyOrders(false, accountId), loadCashFlows(accountId)]);
+    if (refresh.some((result) => result.status === 'rejected')) ElMessage.warning('账本已保存，部分列表刷新失败，请手动刷新');
+    // 先刷新页面来源，再解除核查互斥并重新扫描。
+    finishReplayTradeEdit(true);
+    ledgerTradeEditVisible.value = false;
+  } catch (error) {
+    if (isSameActiveAccount(accountId)) {
+      ledgerTradeError.value = error?.message || '成交更正失败';
+    }
+  } finally {
+    ledgerTradeBusy.value = false;
+  }
+}
+
+function openTradeEditDialog(row) {
+  if (!canUpdateActivityTrade.value || !canEditActivityTradeRow(row)) {
+    ElMessage.warning('当前账号或成交不支持编辑');
+    return;
+  }
+  activityEditType.value = isSimulatedAccount.value ? 'simulated-note' : 'trade';
+  activityEditForm.account_id = Number(activeAccountId.value);
+  activityEditForm.manual_note = String(row?.manual_note ?? '');
   activityEditForm.id = Number(row?.id || 0);
   activityEditForm.broker_order_id = String(row?.broker_order_id || '');
   activityEditForm.broker_deal_id = String(row?.broker_deal_id || '');
@@ -5073,6 +5276,7 @@ function openTradeEditDialog(row) {
 async function submitActivityEdit() {
   if (
     !activeAccountId.value ||
+    !isSameActiveAccount(activityEditForm.account_id) ||
     !activityEditForm.id ||
     activityEditSubmitting.value
   ) {
@@ -5097,6 +5301,17 @@ async function submitActivityEdit() {
         throw new Error(res?.message || '更新委托失败');
       }
       ElMessage.success('委托更新成功');
+    } else if (activityEditType.value === 'simulated-note') {
+      // 不复用 QMT 请求字段，避免覆盖原交易原因或合同编号。
+      const res = await updateSimTradingActivityTrade(accountId, activityEditForm.id, {
+        manual_note: activityEditForm.manual_note.trim() || null,
+      });
+      if (!res?.success) throw new Error(res?.message || '保存备注失败');
+      if (!isSameActiveAccount(accountId)) return;
+      ElMessage.success('成交备注已保存');
+      activityEditDialogVisible.value = false;
+      await loadLegacyTrades(accountId);
+      return;
     } else {
       const payload = {
         broker_order_id:
@@ -5163,7 +5378,121 @@ async function deleteActivityOrderRow(row) {
   }
 }
 
+function historyReplayStatus(row) {
+  return row.profit_replay_included === false ? '不计入' : row.profit_replay_included === true ? '计入' : '未加载';
+}
+
+let historyReplayViewVersion = 0;
+const isHistoryReplayView = () => (activeTab.value === 'profit-analysis'
+  || (activeTab.value === 'query' && activeQueryTab.value === 'history-trades'))
+  && canOperateActivityTrades.value && isSimulatedAccount.value && Boolean(activeAccountId.value);
+const isCurrentHistoryReplayView = (version) => version === historyReplayViewVersion && isHistoryReplayView();
+
+async function toggleHistoryReplay(row) {
+  if (historyReplayBusy.value || !isHistoryReplayView() || !isSuperAdmin.value || !canUpdateActivityTrade.value
+      || !canEditActivityTradeRow(row) || typeof row.profit_replay_included !== 'boolean') return;
+  const accountId = Number(activeAccountId.value);
+  const tradeId = Number(row.id);
+  const included = !row.profit_replay_included;
+  const version = historyReplayViewVersion;
+  const action = included ? '恢复计入' : '设为不计入';
+  historyReplayBusy.value = true;
+  try {
+    await ElMessageBox.confirm(
+      `成交 ${row.trade_no || `#${tradeId}`}：${included ? '恢复计入后，本笔将参与下次盈亏重建。' : '设为不计入后，本笔将从下次盈亏重建中排除。'}这可能改变持仓回放和盈亏统计，但不会修改原始成交、账面资金或持仓，也不会自动重建。`,
+      `确认${action}`,
+      { type: 'warning', confirmButtonText: `确认${action}`, cancelButtonText: '取消' }
+    );
+    // 弹窗期间切换页面或失去权限，不再提交原操作。
+    if (!isCurrentHistoryReplayView(version) || !isSuperAdmin.value || !canUpdateActivityTrade.value) return;
+    const { payload } = await updateSimTradingTradeReplayInclusion(accountId, tradeId, included);
+    if (payload?.id !== tradeId || payload.profit_replay_included !== included) throw new Error('未收到更新后的计入状态');
+    if (isSameActiveAccount(accountId)) {
+      // 只刷新本笔；盈亏面板的来源监听会使旧核查报告失效。
+      trades.value = trades.value.map((item) => Number(item.id) === tradeId
+        ? { ...item, profit_replay_included: included } : item);
+      ElMessage.success(included ? '已恢复计入' : '已设为不计入');
+    }
+    return true;
+  } catch (error) {
+    if (error === 'cancel' || error === 'close') return;
+    ElMessage.error(error?.message || '计入状态更新失败');
+  } finally {
+    historyReplayBusy.value = false;
+  }
+}
+
+async function toggleTradePositionCheck(row) {
+  if (historyReplayBusy.value || !isHistoryReplayView() || !canUpdateActivityTrade.value
+      || !canEditActivityTradeRow(row) || typeof row.profit_replay_skip_position_check !== 'boolean') return false;
+  const accountId = Number(activeAccountId.value);
+  const tradeId = Number(row.id);
+  const version = historyReplayViewVersion;
+  const skip = !row.profit_replay_skip_position_check;
+  const action = skip ? '忽略快照数量比对' : '恢复快照数量比对';
+  historyReplayBusy.value = true;
+  try {
+    await ElMessageBox.confirm(
+      `成交 ${row.trade_no || `#${tradeId}`}：${skip ? '仅忽略本笔交易前快照数量与历史累计持仓的差异。重建仍按历史成交累计，不用快照补数；资金、超卖和其他成交仍会检查。' : '重新检查本笔交易前快照数量与历史累计持仓。若差异未能解释，重建将再次被阻断。'}不修改原始成交或快照。`,
+      `确认${action}`, { type: 'warning', confirmButtonText: `确认${action}`, cancelButtonText: '取消' }
+    );
+    if (!isCurrentHistoryReplayView(version) || !canUpdateActivityTrade.value || !canEditActivityTradeRow(row)) return false;
+    const { payload } = await updateSimTradingTradePositionCheck(accountId, tradeId, skip);
+    if (payload?.id !== tradeId || payload.profit_replay_skip_position_check !== skip) throw new Error('未收到更新后的快照数量比对状态');
+    if (isSameActiveAccount(accountId)) {
+      trades.value = trades.value.map((item) => Number(item.id) === tradeId
+        ? { ...item, profit_replay_skip_position_check: skip } : item);
+      ElMessage.success(`已${action}`);
+    }
+    return true;
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(error?.message || '快照数量比对状态更新失败');
+    return false;
+  } finally {
+    historyReplayBusy.value = false;
+  }
+}
+
+async function reviewHistoryTradeDelete(row) {
+  if (historyReplayBusy.value || !canDeleteActivityTrade.value || !canEditActivityTradeRow(row)) return;
+  const accountId = Number(activeAccountId.value);
+  const tradeId = Number(row.id);
+  const version = historyReplayViewVersion;
+  historyReplayBusy.value = true;
+  try {
+    const { payload } = await reviewSimTradingTradeDelete(accountId, tradeId);
+    if (!payload?.scan_token || !Array.isArray(payload.flows)) throw new Error('未收到有效删除影响预览');
+    if (!isCurrentHistoryReplayView(version) || !canDeleteActivityTrade.value) return;
+    if (payload.status === 'PENDING_REVERSAL') {
+      ElMessage.info('当前版本已登记待冲正审查，原成交和账本未修改');
+      return;
+    }
+    const { value: reason } = await ElMessageBox.prompt(
+      `成交 #${tradeId} · ${payload.trade.fill_quantity} 股 · 净额 ${payload.trade.net_amount} ${payload.trade.currency}\n委托已成交：${payload.order_filled_quantity ?? '无'} 股\n当前账面持仓：${payload.position ? `${payload.position.quantity} 股，成本 ${payload.position.cost}` : '未匹配到持仓'}；可用资金：${payload.available_cash}；冻结资金：${payload.frozen_cash}。\n关联流水：${payload.flows.map((flow) => `#${flow.id} ${flow.flow_type} ${flow.amount} ${flow.currency}`).join('、') || '无'}\n后续同标的成交：${payload.later_trade_count} 笔；做 T 引用：${payload.monitor_ids.join('、') || '无'}。\n这里只登记待冲正审查，不会冲正或删除，预览金额也不是可直接写入的调整额。`,
+      '删除前：账本影响预览', { type: 'warning', inputValidator: (value) => !!value?.trim() || '请填写审查原因', confirmButtonText: '提交待冲正审查' }
+    );
+    if (!isCurrentHistoryReplayView(version) || !canDeleteActivityTrade.value) return;
+    const res = await reviewSimTradingTradeDelete(accountId, tradeId, { scan_token: payload.scan_token, reason: reason.trim() });
+    if (res?.payload?.status !== 'PENDING_REVERSAL') throw new Error('未收到待冲正审查结果');
+    ElMessage.success('已登记待冲正审查，原成交和账本未修改');
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(error?.message || '删除影响审查失败');
+  } finally {
+    historyReplayBusy.value = false;
+  }
+}
+
 async function deleteActivityTradeRow(row) {
+  if (isSimulatedAccount.value) {
+    if (!canDeleteActivityTrade.value || !canEditActivityTradeRow(row)) {
+      ElMessage.warning('当前账号或成交不支持回放核查');
+      return;
+    }
+    // 导航只传定位信息；由最新报告决定能否排除、是否需要先修复审批。
+    tradeCheckFocus.value = { accountId: Number(activeAccountId.value), tradeId: Number(row.id), tradeNo: row.trade_no };
+    activeTab.value = 'profit-analysis';
+    return;
+  }
   if (!canOperateActivityRow(row)) {
     ElMessage.warning('仅支持删除已存储到本地的QMT同步成交');
     return;
@@ -6865,23 +7194,31 @@ function initAccountTabsSortable() {
   });
 }
 
+// URL 中有效的账号优先；无效或缺失时保留有效的当前账号，最后回退到首个账号。
+function resolveActiveAccountId() {
+  const routeAccountId = String(route.query.accountId || '');
+  const accountExists = (id) =>
+    accounts.value.some((item) => String(item.id) === String(id));
+  return accountExists(routeAccountId)
+    ? routeAccountId
+    : accountExists(activeAccountId.value)
+      ? String(activeAccountId.value)
+      : accounts.value[0]
+        ? String(accounts.value[0].id)
+        : '';
+}
+
 async function loadAccounts(options = {}) {
   const { force = false } = options;
   const now = Date.now();
-  const routeAccountId = route.query.accountId
-    ? String(route.query.accountId)
-    : '';
 
   if (
     !force &&
     accounts.value.length &&
     now - Number(accountsLastLoadedAt.value || 0) < ACCOUNTS_CACHE_TTL_MS
   ) {
-    if (!activeAccountId.value) {
-      activeAccountId.value =
-        routeAccountId ||
-        (accounts.value[0] ? String(accounts.value[0].id) : '');
-    }
+    // 命中缓存也必须按最新 URL 校准账号，不能只处理当前账号为空的情况。
+    activeAccountId.value = resolveActiveAccountId();
     return;
   }
 
@@ -6891,19 +7228,16 @@ async function loadAccounts(options = {}) {
   }
   const fetchedAccounts = res.payload?.items || [];
   accounts.value = fetchedAccounts;
-  accountsLastLoadedAt.value = now;
-  const currentActiveExists = fetchedAccounts.some(
-    (item) => String(item.id) === String(activeAccountId.value)
-  );
-  activeAccountId.value = currentActiveExists
-    ? String(activeAccountId.value)
-    : routeAccountId ||
-      (fetchedAccounts[0] ? String(fetchedAccounts[0].id) : '');
+  // 请求完成后读取最新路由，避免慢请求使用发起时的旧 accountId。
+  accountsLastLoadedAt.value = Date.now();
+  activeAccountId.value = resolveActiveAccountId();
   await nextTick();
   initAccountTabsSortable();
 }
 
 function clearAccountScopedState() {
+  tradeCheckFocus.value = null;
+  activityEditDialogVisible.value = false;
   detailPayload.value = null;
   accountStrategyBindings.value = [];
   openOrders.value = [];
@@ -7367,6 +7701,14 @@ async function ensureActiveTabData(options = {}) {
 
 async function refreshWorkspace(options = {}) {
   const { silent = false, refreshAccounts = false } = options;
+  // 前台刷新排队合并，后台轮询不重复入队；强制刷新需求不能被缓存请求吞掉。
+  if (workspaceRefreshPromise) {
+    if (!silent) {
+      workspaceRefreshPending = true;
+      workspaceRefreshAccountsPending ||= refreshAccounts;
+    }
+    return workspaceRefreshPromise;
+  }
   if (silent) {
     if (
       silentRefreshRunning ||
@@ -7381,37 +7723,54 @@ async function refreshWorkspace(options = {}) {
   } else {
     pageLoading.value = true;
   }
-  try {
-    syncingWorkspace = true;
-    await loadAccounts({
-      force: refreshAccounts || !accounts.value.length,
-    });
-    await Promise.all([
-      loadAccountDetail(activeAccountId.value),
-      loadAccountStrategyBindings(activeAccountId.value),
-    ]);
-    if (isQmtAccount.value) {
-      await loadQmtReconcileStatus(activeAccountId.value);
-    } else {
-      qmtReconcileStatus.value = null;
+  // 同一刷新链串行处理激活和路由变化，保持同步标志直到所有待处理刷新完成。
+  workspaceRefreshAccountsPending = refreshAccounts;
+  workspaceRefreshPromise = (async () => {
+    try {
+      syncingWorkspace = true;
+      do {
+        workspaceRefreshPending = false;
+        const forceAccounts = workspaceRefreshAccountsPending;
+        workspaceRefreshAccountsPending = false;
+        const previousAccountId = activeAccountId.value;
+        await loadAccounts({ force: forceAccounts || !accounts.value.length });
+        // 同步期间账号 watcher 被抑制，切换账号时在此清理旧账号的数据。
+        if (previousAccountId !== activeAccountId.value) {
+          clearAccountScopedState();
+        }
+        const accountId = activeAccountId.value;
+        await Promise.all([
+          loadAccountDetail(accountId),
+          loadAccountStrategyBindings(accountId),
+        ]);
+        // 用户切换账号后不再给旧账号加载后续面板，由排队刷新加载新账号。
+        if (!isSameActiveAccount(accountId)) {
+          workspaceRefreshPending = true;
+          continue;
+        }
+        if (isQmtAccount.value) {
+          await loadQmtReconcileStatus(accountId);
+        } else {
+          qmtReconcileStatus.value = null;
+        }
+        await ensureActiveTabData({ force: true, accountId });
+      } while (workspaceRefreshPending);
+    } catch (error) {
+      console.error(error);
+      if (!silent) {
+        ElMessage.error(error?.message || '加载交易页面失败');
+      }
+    } finally {
+      syncingWorkspace = false;
+      workspaceRefreshPromise = null;
+      if (silent) {
+        silentRefreshRunning = false;
+      } else {
+        pageLoading.value = false;
+      }
     }
-    await ensureActiveTabData({
-      force: true,
-      accountId: activeAccountId.value,
-    });
-  } catch (error) {
-    console.error(error);
-    if (!silent) {
-      ElMessage.error(error?.message || '加载交易页面失败');
-    }
-  } finally {
-    syncingWorkspace = false;
-    if (silent) {
-      silentRefreshRunning = false;
-    } else {
-      pageLoading.value = false;
-    }
-  }
+  })();
+  return workspaceRefreshPromise;
 }
 
 function startAutoRefresh() {
@@ -7462,6 +7821,10 @@ function stopPositionQuoteRefresh() {
 }
 
 function handleAccountChange(value) {
+  // 列表加载引起的选中变化不反写 URL，避免覆盖加载期间的新路由参数。
+  if (syncingWorkspace || route.path !== pageRoutePath) {
+    return;
+  }
   router.replace({
     path: '/sim-trading/account-detail',
     query: {
@@ -7506,8 +7869,11 @@ watch(activeTab, (value) => {
   if (route.path !== pageRoutePath) {
     return;
   }
+  // 加载期间保留新 URL 的账号参数，避免 tab 同步把待切换账号写回旧账号。
   const resolvedAccountId = String(
-    activeAccountId.value || route.query.accountId || ''
+    syncingWorkspace
+      ? route.query.accountId || activeAccountId.value || ''
+      : activeAccountId.value || route.query.accountId || ''
   );
   if (!resolvedAccountId) {
     // 初始化期间账号尚未加载时，避免把 URL 上已有 accountId 覆盖为空。
@@ -7525,9 +7891,12 @@ watch(activeTab, (value) => {
     path: '/sim-trading/account-detail',
     query: nextQuery,
   });
-  ensureActiveTabData().catch((error) => {
-    console.error(error);
-  });
+  // 页面刷新链会加载当前 tab，避免路由同步时重复加载或加载旧账号的面板。
+  if (!syncingWorkspace) {
+    ensureActiveTabData().catch((error) => {
+      console.error(error);
+    });
+  }
 });
 
 watch(activeFundManagementTab, (value) => {
@@ -7555,6 +7924,10 @@ watch(showTransferTab, (value) => {
     activeTab.value = 'position';
   }
 });
+
+watch([activeAccountId, activeTab, activeQueryTab, isSimulatedAccount, canOperateActivityTrades], () => {
+  historyReplayViewVersion += 1;
+}, { flush: 'sync' });
 
 watch(activeQueryTab, () => {
   queryForm.orderStatus = '';
@@ -7634,9 +8007,27 @@ watch(
 
 watch(
   () => route.query,
-  (query) => {
+  (query, previousQuery) => {
     if (route.path !== pageRoutePath) {
       return;
+    }
+    // 同路由 accountId 变化也同步账号；初始化由 mounted 负责，避免双重首载。
+    if (
+      accountsLastLoadedAt.value &&
+      query.accountId !== previousQuery?.accountId
+    ) {
+      const routeAccountId = String(query.accountId || '');
+      const missingAccount =
+        Boolean(routeAccountId) &&
+        !accounts.value.some((item) => String(item.id) === routeAccountId);
+      // 缓存没有目标账号时强制拉取；正在刷新时入队，避免中途切换加载上下文。
+      if (missingAccount || syncingWorkspace) {
+        if (missingAccount || routeAccountId !== activeAccountId.value) {
+          refreshWorkspace({ refreshAccounts: missingAccount });
+        }
+      } else {
+        activeAccountId.value = resolveActiveAccountId();
+      }
     }
     const routeTab = query.tab ? String(query.tab) : '';
     if (routeTab && isAccountDetailTabAvailable(routeTab)) {
@@ -7699,13 +8090,23 @@ watch(activeAccountId, async (value, oldValue) => {
 
 onMounted(async () => {
   await refreshWorkspace({ refreshAccounts: true });
+  // 首载期间离开页面时不重新启动已经停止的定时器。
+  if (route.path !== pageRoutePath) {
+    return;
+  }
   startAutoRefresh();
   startPositionQuoteRefresh();
 });
 
 onActivated(() => {
+  // 首次 activated 与 mounted 相邻触发，不重复请求账号列表。
+  const firstActivation = !hasActivated;
+  hasActivated = true;
   if (route.path !== pageRoutePath) {
     return;
+  }
+  if (!firstActivation) {
+    refreshWorkspace({ refreshAccounts: true });
   }
   startAutoRefresh();
   startPositionQuoteRefresh();
@@ -7717,6 +8118,7 @@ onDeactivated(() => {
 });
 
 onUnmounted(() => {
+  finishReplayTradeEdit(false);
   stopAutoRefresh();
   stopPositionQuoteRefresh();
   destroyAccountTabsSortable();
@@ -7724,6 +8126,10 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+:deep(.replay-excluded-row > td:not(.replay-row-actions) > .cell) {
+  text-decoration: line-through;
+}
+
 .detail-page {
   padding: 24px;
   text-align: left;

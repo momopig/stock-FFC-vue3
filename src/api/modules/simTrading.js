@@ -327,6 +327,35 @@ export async function updateSimTradingActivityTrade(
   );
 }
 
+export function editSimTradingTradeLedger(accountId, tradeId, data) {
+  return request.patch(`${API_PREFIX}/accounts/${accountId}/activity/trades/${tradeId}/ledger-edit`, data);
+}
+
+export function editSimTradingOrderLedger(accountId, orderId, data) {
+  return request.patch(`${API_PREFIX}/accounts/${accountId}/activity/orders/${orderId}/ledger-edit`, data);
+}
+
+export function listSimTradingOrderLedgerFills(accountId, orderId) {
+  return request.get(`${API_PREFIX}/accounts/${accountId}/activity/orders/${orderId}/ledger-edit/fills`);
+}
+
+export function updateSimTradingTradeReplayInclusion(accountId, tradeId, included) {
+  return request.patch(`${API_PREFIX}/accounts/${accountId}/activity/trades/${tradeId}/replay-inclusion`, {
+    profit_replay_included: included,
+  });
+}
+
+export function updateSimTradingTradePositionCheck(accountId, tradeId, skip) {
+  return request.patch(`${API_PREFIX}/accounts/${accountId}/activity/trades/${tradeId}/position-check`, {
+    profit_replay_skip_position_check: skip,
+  });
+}
+
+export function reviewSimTradingTradeDelete(accountId, tradeId, review = null) {
+  const url = `${API_PREFIX}/accounts/${accountId}/activity/trades/${tradeId}/delete-review`;
+  return review ? request.post(url, review) : request.get(url);
+}
+
 export async function deleteSimTradingActivityTrade(accountId, tradeId) {
   return await request.delete(
     `${API_PREFIX}/accounts/${accountId}/activity/trades/${tradeId}`
@@ -423,6 +452,14 @@ export async function deleteSimTradingProfitDailyStockSnapshot(
   );
 }
 
+// 按选中的正整数快照 ID 批量删除股票每日盈亏记录，保留统一响应中的删除数量。
+export async function batchDeleteSimTradingProfitDailyStockSnapshots(accountId, snapshotIds) {
+  return await request.post( // 使用批量删除专用 POST 接口。
+    `${API_PREFIX}/accounts/${accountId}/profit-analysis/daily-stocks/batch-delete`,
+    { snapshot_ids: snapshotIds } // 请求体仅包含待删除快照 ID。
+  );
+}
+
 export async function updateSimTradingProfitDailyAccountSnapshot(
   accountId,
   snapshotId,
@@ -443,6 +480,50 @@ export async function deleteSimTradingProfitDailyAccountSnapshot(
   );
 }
 
+// 按选中的正整数快照 ID 批量删除账号每日盈亏记录，保留统一响应中的删除数量。
+export async function batchDeleteSimTradingProfitDailyAccountSnapshots(accountId, snapshotIds) {
+  return await request.post( // 使用批量删除专用 POST 接口。
+    `${API_PREFIX}/accounts/${accountId}/profit-analysis/daily-accounts/batch-delete`,
+    { snapshot_ids: snapshotIds } // 请求体仅包含待删除快照 ID。
+  );
+}
+
+export async function getSimTradingTradeDataCheck(accountId) { // 手动获取当前账号完整核查报告，不缓存令牌。
+  return await request.get( // 核查接口只读，完整历史扫描使用独立超时。
+    `${API_PREFIX}/accounts/${accountId}/profit-analysis/trade-data-check`, // 沿用交易账号接口前缀。
+    { timeout: 60000 } // 允许全量历史检查，避免无限等待。
+  ); // 返回统一响应中的报告，由界面读取 payload。
+} // 仅由模拟盘核查按钮主动调用。
+
+export async function previewSimTradingPositionRepair(accountId, { scan_token, group_id }) {
+  // 只读复核使用 POST 传递来源令牌，不写入审批。
+  return request.post(`${API_PREFIX}/accounts/${accountId}/profit-analysis/trade-data-check/preview-position-repair`, { scan_token, group_id }, { timeout: 60000 });
+}
+
+export async function confirmSimTradingTradeDataCheck(accountId, data) { // 显式确认一个服务端已证明的组。
+  return await request.post( // 不重试确认写请求，避免重复批准。
+    `${API_PREFIX}/accounts/${accountId}/profit-analysis/trade-data-check/confirm`, // 使用逐组确认接口。
+    { scan_token: data.scan_token, group_id: data.group_id, keep_trade_id: data.keep_trade_id, reason: data.reason, ...(data.position_group_id ? { position_group_id: data.position_group_id } : {}) }, // 程序引导确认额外绑定持仓差异组。
+    { timeout: 60000 } // 确认包含重新核查及账号锁等待。
+  ); // 直接返回确认后的最新报告，不额外自动扫描。
+} // 审批不修改原始成交或真实资金。
+
+export async function withdrawSimTradingTradeDataCheckPending(accountId, data) { // 人工撤回当前报告明确标记的失效待处理批次。
+  return await request.post( // 写请求不自动重试，服务端锁后复核完整来源和列表索引。
+    `${API_PREFIX}/accounts/${accountId}/profit-analysis/trade-data-check/withdraw-pending`, // 单批撤回并完整归档，不删除经济记录。
+    { scan_token: data.scan_token, batch_index: data.batch_index, reason: data.reason }, // 不允许客户端伪造操作人或归档批次。
+    { timeout: 60000 } // 撤回包含完整扫描与账号行锁等待。
+  ); // 返回撤回后的最新报告，仍由服务端决定剩余确认与重建能力。
+} // 不是清空审批或自动应用待处理政策。
+
+export async function repairSimTradingTradeApproval(accountId, data) { // 显式正式审批归档撤回或有效待处理重新核验转正式。
+  return await request.post( // 写请求不自动重试，源版本和操作类型由后端锁后重核。
+    `${API_PREFIX}/accounts/${accountId}/profit-analysis/trade-data-check/repair-approval`, // 不删除原始交易或真实资金。
+    { scan_token: data.scan_token, operation: data.operation, batch_index: data.batch_index ?? null, reason: data.reason, ...(data.trade_id ? { trade_id: data.trade_id } : {}) },
+    { timeout: 60000 } // 包含完整历史扫描及账号锁等待。
+  ); // 返回新报告，不自动提交下一组或重建。
+} // 正式修复历史由服务端完整归档。
+
 export async function rebuildAccountProfitSnapshot(accountId, data = {}) {
   return await request.post(
     `${API_PREFIX}/accounts/${accountId}/profit-analysis/rebuild-snapshot`,
@@ -459,6 +540,14 @@ export async function getProfitRebuildTaskProgress(accountId, taskId) {
     {
       timeout: SIM_TRADING_PAGE_REQUEST_TIMEOUT_MS,
     }
+  );
+}
+
+// 读取服务端归档，不触发盈亏重算。
+export async function getLatestFullProfitRebuild(accountId) {
+  return await request.get(
+    `${API_PREFIX}/accounts/${accountId}/profit-analysis/latest-full-rebuild`,
+    { timeout: SIM_TRADING_PAGE_REQUEST_TIMEOUT_MS }
   );
 }
 

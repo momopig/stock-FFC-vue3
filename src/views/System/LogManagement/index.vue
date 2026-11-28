@@ -84,7 +84,7 @@
             <span class="table-name">{{ item.table_name }}</span>
             <div class="table-card-metrics">
               <span>{{ formatSize(item.current_size_gb) }}</span>
-              <span>{{ item.row_count || 0 }} 条</span>
+              <span>{{ formatRowCount(item) }} 条</span>
               <span>阈值 {{ item.warning_threshold_percent }}%</span>
             </div>
           </button>
@@ -132,10 +132,16 @@
             >
           </div>
           <div class="overview-strip-card">
-            <span>日志条数</span>
-            <strong>{{ selectedSummary.row_count || 0 }}</strong>
+            <span
+              >日志条数{{
+                selectedSummary.row_count_is_estimate ? '（估算）' : ''
+              }}</span
+            >
+            <strong>{{ formatRowCount(selectedSummary) }}</strong>
             <small
-              >最新时间
+              >{{
+                selectedSummary.row_count_is_estimate ? '统计可能滞后；' : ''
+              }}最新时间
               {{ formatDateTime(selectedSummary.latest_log_time) }}</small
             >
           </div>
@@ -439,7 +445,6 @@ import {
   onMounted,
   reactive,
   ref,
-  watch,
 } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useRoute } from 'vue-router';
@@ -447,7 +452,6 @@ import { useRoute } from 'vue-router';
 import {
   getLogCleanupRecords,
   getLogManagementOverview,
-  getLogManagementTables,
   getLogTableLogs,
   runAutoLogCleanup,
   runManualLogCleanup,
@@ -494,6 +498,10 @@ const cleanupForm = reactive({
 });
 
 let refreshTimer = null;
+let pageActive = true;
+// 合并尚未完成的工作台刷新，避免慢请求跨越轮询周期后堆积。
+let pageRefreshPromise = null;
+let refreshLogsRequested = false;
 
 const selectedSummary = computed(
   () =>
@@ -527,6 +535,12 @@ function formatDateTime(value) {
 
 function formatSize(value) {
   return `${Number(value || 0).toFixed(2)} GB`;
+}
+
+function formatRowCount(summary) {
+  // 未收集 PostgreSQL 统计时展示未知，估算值不冒充精确条数。
+  if (summary.row_count == null) return '统计未就绪';
+  return `${summary.row_count_is_estimate ? '约 ' : ''}${summary.row_count}`;
 }
 
 function statusLabel(value) {
@@ -564,30 +578,29 @@ function syncProfileForm() {
 }
 
 function selectTable(tableName) {
+  if (selectedTableName.value === tableName) return;
   selectedTableName.value = tableName;
+  logPager.page = 1;
+  syncProfileForm();
+  loadLogs();
 }
 
 async function loadOverviewAndTables() {
   pageLoading.value = true;
   try {
-    const [overviewRes, tablesRes] = await Promise.all([
-      getLogManagementOverview(),
-      getLogManagementTables(),
-    ]);
+    // 总览已包含完整目录，不再并发调用重复扫描相同日志表的目录接口。
+    const overviewRes = await getLogManagementOverview();
     Object.assign(overview, overviewRes?.payload || {});
-    tableItems.value =
-      tablesRes?.payload?.items || overviewRes?.payload?.tables || [];
-    if (!selectedTableName.value && tableItems.value.length) {
-      selectedTableName.value = tableItems.value[0].table_name;
-    }
+    tableItems.value = overviewRes?.payload?.tables || [];
     if (
-      selectedTableName.value &&
       !tableItems.value.some(
         (item) => item.table_name === selectedTableName.value
-      ) &&
-      tableItems.value.length
+      )
     ) {
-      selectedTableName.value = tableItems.value[0].table_name;
+      selectedTableName.value = tableItems.value[0]?.table_name || '';
+      logPager.page = 1;
+      logItems.value = [];
+      logPager.total = 0;
     }
     syncProfileForm();
   } catch (error) {
@@ -631,11 +644,26 @@ async function loadCleanupRecords() {
   }
 }
 
-async function refreshPage() {
-  await Promise.all([loadOverviewAndTables(), loadCleanupRecords()]);
-  if (selectedTableName.value) {
-    await loadLogs();
-  }
+async function refreshPage({ refreshLogs = true } = {}) {
+  // 手动刷新需要明细；自动轮询仅刷新容量和记录，不重复触发精确 COUNT。
+  refreshLogsRequested = refreshLogsRequested || refreshLogs;
+  if (pageRefreshPromise) return pageRefreshPromise;
+  pageRefreshPromise = (async () => {
+    try {
+      const previousTableName = selectedTableName.value;
+      await Promise.all([loadOverviewAndTables(), loadCleanupRecords()]);
+      if (
+        selectedTableName.value &&
+        (refreshLogsRequested || previousTableName !== selectedTableName.value)
+      ) {
+        await loadLogs();
+      }
+    } finally {
+      refreshLogsRequested = false;
+      pageRefreshPromise = null;
+    }
+  })();
+  return pageRefreshPromise;
 }
 
 async function saveProfile() {
@@ -729,22 +757,18 @@ function handlePageSizeChange(size) {
   loadLogs();
 }
 
-watch(selectedTableName, async () => {
-  logPager.page = 1;
-  syncProfileForm();
-  await loadLogs();
-});
-
 function startRefreshTimer() {
+  // 在途初始请求结束时，页面可能已经停用或卸载，不能重新开启后台轮询。
+  if (!pageActive || route.path !== pageRoutePath) return;
   if (refreshTimer) {
     window.clearInterval(refreshTimer);
     refreshTimer = null;
   }
   refreshTimer = window.setInterval(() => {
-    if (route.path !== pageRoutePath) {
+    if (!pageActive || route.path !== pageRoutePath || document.hidden) {
       return;
     }
-    refreshPage();
+    refreshPage({ refreshLogs: false });
   }, REFRESH_INTERVAL_MS);
 }
 
@@ -761,6 +785,7 @@ onMounted(async () => {
 });
 
 onActivated(() => {
+  pageActive = true;
   if (route.path !== pageRoutePath) {
     return;
   }
@@ -768,10 +793,12 @@ onActivated(() => {
 });
 
 onDeactivated(() => {
+  pageActive = false;
   stopRefreshTimer();
 });
 
 onBeforeUnmount(() => {
+  pageActive = false;
   stopRefreshTimer();
 });
 </script>
