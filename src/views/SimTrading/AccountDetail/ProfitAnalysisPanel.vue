@@ -1179,6 +1179,13 @@
                             <el-table-column prop="fill_price" label="成交价格" width="120" sortable :sort-method="(a, b) => Number(a.fill_price) - Number(b.fill_price)" />
                             <el-table-column prop="net_amount" label="成交净额" width="140" sortable :sort-method="(a, b) => Number(a.net_amount) - Number(b.net_amount)" />
                             <el-table-column prop="traded_time" label="成交时间" width="190" sortable><template #default="scope">{{ formatGenerationTime(scope.row.traded_time) }}</template></el-table-column>
+                            <el-table-column label="结算流水 ID" min-width="130"><template #default="{ row }">{{ diagnosticFlowIds(group, row, ['BUY_SETTLE', 'SELL_SETTLE']) }}</template></el-table-column>
+                            <el-table-column label="费用流水 ID" min-width="130"><template #default="{ row }">{{ diagnosticFlowIds(group, row, ['FEE']) }}</template></el-table-column>
+                            <el-table-column label="操作" min-width="225">
+                              <template #default="{ row }">
+                                <TradeCheckRowActions v-bind="currentTradeRowActions(group, row, `${group.group_id}:current`)" />
+                              </template>
+                            </el-table-column>
                           </el-table>
                           <details><summary>关联委托、资金流水及原审批完整证据（只读）</summary><pre>{{ JSON.stringify(approvalDiagnostic(group), null, 2) }}</pre></details>
                         </template>
@@ -1277,9 +1284,12 @@
                         <el-table-column prop="traded_time" label="成交时间" width="190" sortable><template #default="scope">{{ formatGenerationTime(scope.row.traded_time) }}</template></el-table-column>
                         <el-table-column label="结算流水 ID" min-width="130"><template #default="scope">{{ scope.row.settlement_flow_ids?.join('、') || '--' }}</template></el-table-column>
                         <el-table-column label="费用流水 ID" min-width="130"><template #default="scope">{{ scope.row.fee_flow_ids?.join('、') || '--' }}</template></el-table-column>
-                        <el-table-column v-if="group.reason_code === 'POSITION_MISMATCH' && isSuperAdmin && togglePositionCheck" label="操作" min-width="155">
+                        <el-table-column label="操作" :min-width="canChangePositionCheck(group) ? 345 : 225">
                           <template #default="{ row }">
-                            <el-button link type="warning" :disabled="tradeCheckBusy" @click="runPositionTradeAction(togglePositionCheck, group, { ...row, profit_replay_skip_position_check: group.position_check_ignored === true })">
+                            <TradeCheckRowActions v-bind="currentTradeRowActions(group, row, group.group_id)">
+                              <template v-if="canChangePositionCheck(group)" #empty>{{ '' }}</template>
+                            </TradeCheckRowActions>
+                            <el-button v-if="canChangePositionCheck(group)" link type="warning" :disabled="tradeCheckBusy" @click="runPositionTradeAction(togglePositionCheck, group, { ...row, profit_replay_skip_position_check: group.position_check_ignored === true })">
                               {{ group.position_check_ignored ? '恢复快照数量比对' : '忽略快照数量比对' }}
                             </el-button>
                           </template>
@@ -1662,6 +1672,7 @@ import { computed, nextTick, onActivated, onDeactivated, onUnmounted, reactive, 
 import { ElMessage, ElMessageBox } from 'element-plus';
 import moment from 'moment'; // 统一将后端 UTC 生成时间转换为北京时间并精确到秒。
 import TradeCheckReplayDetails from './TradeCheckReplayDetails.vue';
+import TradeCheckRowActions from './TradeCheckRowActions.vue';
 
 import {
   getSimTradingTradeDataCheck, // 模拟盘手动核查完整历史来源。
@@ -3436,6 +3447,44 @@ function positionAnalysis(group) {
 function previewPositionReplayDetail(group) {
   const detail = positionRepairResult.value?.replay_detail;
   return openPositionGuideId.value === group.group_id && Array.isArray(detail?.rows) ? detail : null;
+}
+
+const formallyExcludedTradeIds = computed(() => new Set(
+  (tradeCheckReport.value?.applied_corrections ?? []).map((record) => record.trade_id)
+));
+
+function tradeCheckRowActions(row, key, group) {
+  const report = tradeCheckReport.value;
+  const allowed = isSuperAdmin.value && isSimulatedAccount.value && Number.isSafeInteger(row.id) && row.id > 0;
+  const run = (action) => runTradeCheckRowAction(action, report, row, key, group);
+  return {
+    canEdit: allowed && !!props.editReplayTrade && row.fill_price != null,
+    canDelete: allowed && !!props.reviewTradeDelete,
+    canToggleInclusion: allowed && !!props.toggleReplayInclusion,
+    busy: tradeCheckBusy.value,
+    included: row.profit_replay_included,
+    onEditTrade: () => run(props.editReplayTrade),
+    onReviewDelete: () => run(props.reviewTradeDelete),
+    onToggleInclusion: () => run(props.toggleReplayInclusion),
+  };
+}
+
+function currentTradeRowActions(group, row, key) {
+  // 手动状态优先于正式排除；待处理审批不改变当前计入状态。
+  const included = tradeCheckReport.value?.manual_inclusion_overrides?.[row.id] ?? !formallyExcludedTradeIds.value.has(row.id);
+  return tradeCheckRowActions({ ...row, profit_replay_included: included }, key, group);
+}
+
+function canChangePositionCheck(group) {
+  return group.reason_code === 'POSITION_MISMATCH' && isSuperAdmin.value && !!props.togglePositionCheck;
+}
+
+function diagnosticFlowIds(group, row, types) {
+  // 有显式成交引用时，不把同委托的流水重复归给其他成交。
+  return (approvalDiagnostic(group)?.current_flows ?? [])
+    .filter((flow) => types.includes(flow.flow_type)
+      && (flow.related_trade_id === row.id || (flow.related_trade_id == null && row.order_id != null && flow.related_order_id === row.order_id)))
+    .map((flow) => flow.id).sort((a, b) => a - b).join('、') || '--';
 }
 
 function replayViewer(key, rows, fields = ['id'], group = null) {

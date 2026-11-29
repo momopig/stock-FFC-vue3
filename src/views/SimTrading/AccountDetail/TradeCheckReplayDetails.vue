@@ -35,12 +35,10 @@
             </el-table-column>
             <el-table-column label="操作" :min-width="canEdit ? 225 : 155" class-name="replay-row-actions">
               <template #default="{ row }">
-                <el-button v-if="canEdit && row.fill_price != null" link type="primary" :disabled="busy" @click="$emit('edit-trade', row)">编辑成交</el-button>
-                <el-button v-if="canDelete" link type="danger" :disabled="busy" @click="$emit('review-delete', row)">删除</el-button>
-                <el-button v-if="canToggleInclusion" link type="warning" :disabled="busy" @click="$emit('toggle-inclusion', row)">
-                  {{ row.status === 'EXCLUDED' ? '恢复计入' : '设为不计入' }}
-                </el-button>
-                <span v-if="!(canEdit && row.fill_price != null) && !canDelete && !canToggleInclusion">—</span>
+                <TradeCheckRowActions :can-edit="canEdit && row.fill_price != null" :can-delete="canDelete"
+                  :can-toggle-inclusion="canToggleInclusion" :busy="busy" :included="row.status !== 'EXCLUDED'"
+                  @edit-trade="$emit('edit-trade', row)" @review-delete="$emit('review-delete', row)"
+                  @toggle-inclusion="$emit('toggle-inclusion', row)" />
               </template>
             </el-table-column>
           </el-table>
@@ -89,6 +87,7 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue';
+import TradeCheckRowActions from './TradeCheckRowActions.vue';
 
 const props = defineProps({
   open: Boolean,

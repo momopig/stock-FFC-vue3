@@ -11,14 +11,23 @@ let scenarioCount = 0; // 每次独立挂载作为一个组件回归场景，包
 const assert = new Proxy(nodeAssert, { get(target, name) { const value = target[name]; return typeof value === 'function' ? (...args) => { const result = value(...args); assertionCount += 1; return result; } : value; } }); // 仅记录通过断言，仍使用Node真实严格检查。
 const file = new URL('../src/views/SimTrading/AccountDetail/ProfitAnalysisPanel.vue', import.meta.url); // 固定测试实际使用的组件。
 const { descriptor } = parse(readFileSync(file, 'utf8')); // 获取真实模板及脚本。
+const actionsFile = new URL('../src/views/SimTrading/AccountDetail/TradeCheckRowActions.vue', import.meta.url);
+const { descriptor: actionsDescriptor } = parse(readFileSync(actionsFile, 'utf8'));
+const actionsCompiled = compileScript(actionsDescriptor, { id: 'trade-check-row-actions', inlineTemplate: true, isProd: true });
+const actionsImports = [...actionsCompiled.content.matchAll(/^import\s*\{([^}]+)\}\s*from\s*['"]vue['"]/gm)].flatMap((match) => match[1].split(',').map((item) => item.trim().split(/\s+as\s+/)));
+const actionsComponent = new Function(
+  ...actionsImports.map(([original, alias]) => alias || original),
+  actionsCompiled.content.replace(/^import[^\n]*$/gm, '').replace('export default', 'return'),
+)(...actionsImports.map(([original]) => Vue[original]));
 const replayFile = new URL('../src/views/SimTrading/AccountDetail/TradeCheckReplayDetails.vue', import.meta.url);
 const { descriptor: replayDescriptor } = parse(readFileSync(replayFile, 'utf8'));
 const replayCompiled = compileScript(replayDescriptor, { id: 'trade-check-replay-regression', inlineTemplate: true, isProd: true });
 const replayImports = [...replayCompiled.content.matchAll(/^import\s*\{([^}]+)\}\s*from\s*['"]vue['"]/gm)].flatMap((match) => match[1].split(',').map((item) => item.trim().split(/\s+as\s+/)));
 const replayComponent = new Function(
+  'TradeCheckRowActions',
   ...replayImports.map(([original, alias]) => alias || original),
   replayCompiled.content.replace(/^import[^\n]*$/gm, '').replace('export default', 'return'),
-)(...replayImports.map(([original]) => Vue[original]));
+)(actionsComponent, ...replayImports.map(([original]) => Vue[original]));
 const compiled = compileScript(descriptor, { id: 'profit-trade-check-regression', inlineTemplate: true, isProd: true }); // 使用生产内联模板，保留真实ref解包，禁止展开setup掩盖绑定错误。
 const imports = [...compiled.content.matchAll(/^import\s*\{([^}]+)\}\s*from\s*['"]vue['"]/gm)].flatMap((match) => match[1].split(',').map((item) => item.trim().split(/\s+as\s+/))); // 注入编译器生成的Vue渲染助手及其别名。
 const names = [...new Set([...Object.keys(compiled.imports), ...imports.map(([original, alias]) => alias || original)])]; // 自动覆盖实际导入及生产模板助手。
@@ -65,7 +74,7 @@ function harness(config = {}) { // 每个场景挂载独立的真实组件，仅
   const repairs = []; // 捕获正式撤回或转正式四字段请求，不调用真实接口。
   const rebuilds = []; // 捕获所有重建模式，断言待处理不会仅靠disabled保护。
   const apiCalls = []; // 捕获所有业务API调用，悬停与聚焦不能产生额外请求。
-  const dependencies = { ...Vue, moment, TradeCheckReplayDetails: replayComponent, ElMessage: { error: (message) => errors.push(message), success() {}, warning() {} }, ElMessageBox: { confirm: (...args) => { dialogs.push(args); return config.confirm ? config.confirm(...args) : Promise.reject('cancel'); } } }; // 默认取消，避免夹具隐式批准。
+  const dependencies = { ...Vue, moment, TradeCheckReplayDetails: replayComponent, TradeCheckRowActions: actionsComponent, ElMessage: { error: (message) => errors.push(message), success() {}, warning() {} }, ElMessageBox: { confirm: (...args) => { dialogs.push(args); return config.confirm ? config.confirm(...args) : Promise.reject('cancel'); } } }; // 默认取消，避免夹具隐式批准。
   for (const [original, alias] of imports) dependencies[alias || original] = Vue[original]; // 真实助手仍来自安装版Vue，不重写ref解包。
   for (const [name, item] of Object.entries(compiled.imports)) { // 为API导入提供安全默认替身。
     if (item.source === '@/api/modules/simTrading') dependencies[name] = async () => { apiCalls.push(name); return { success: true, payload: { items: [], stock_rankings: [] } }; }; // 初始概览请求返回空数据且可观测。
@@ -152,6 +161,42 @@ function nodes(root) { // 遍历真实模板渲染后的内存节点。
 function text(root) { return nodes(root).map((node) => node.text || '').join(' ').replace(/\s+/g, ' ').trim(); } // 汇总可见文本并折叠Vue片段占位空白，不改变实际字段内容。
 function positionGuideButton(root) {
   return nodes(root).find((node) => node.tag === 'button' && String(node.props?.['aria-controls']).startsWith('position-guide-'));
+}
+{
+  const ui = harness();
+  const payload = report();
+  const row = { id: 511, trade_no: 'T511', order_id: 11, fill_quantity: 120, fill_price: '20.25', direction: 'BUY', fee_flow_ids: [31] };
+  payload.groups[0].candidates = [row];
+  const approvalId = 'c'.repeat(64);
+  payload.groups.push({ group_id: approvalId, reason_code: 'APPROVAL_INVALID', reason: '审批失效', blocking: true, resolvable: false, candidates: [], evidence: { config_key: 'profit_replay_corrections' } });
+  payload.approval_diagnostics = { [approvalId]: {
+    records: [], current_trades: [{ ...row, id: 512, trade_no: 'T512' }],
+    current_flows: [{ id: 32, flow_type: 'FEE', related_trade_id: 512 }, { id: 99, flow_type: 'FEE', related_trade_id: 511, related_order_id: 11 }],
+  } };
+  payload.applied_corrections = [{ trade_id: 512 }];
+  payload.manual_inclusion_overrides = { 511: false, 512: true };
+  const actions = [];
+  ui.props.editReplayTrade = async (item) => { actions.push(['edit', item.id, item.account_id, item.fill_quantity, item.fill_price]); return false; };
+  ui.props.reviewTradeDelete = async (item) => { actions.push(['delete', item.id, item.account_id]); };
+  ui.props.toggleReplayInclusion = async (item) => { actions.push(['include', item.id, item.account_id, item.profit_replay_included]); return false; };
+  const scan = ui.state.checkTradeData(); ui.respond(payload); await scan; await Vue.nextTick();
+  const findFeeColumn = (id) => componentNodes(ui.root, 'el-table-column').find((node) => node.props.label === '费用流水 ID'
+    && node.children.some((cell) => cell.props?.['data-row-id'] === id));
+  for (const [id, fee, included] of [[511, 31, false], [512, 32, true]]) {
+    const feeColumn = findFeeColumn(id);
+    assert.equal(text(feeColumn), `费用流水 ID ${fee}`);
+    const columns = feeColumn.parent.children.filter((node) => node.props?.['data-component'] === 'el-table-column');
+    const operation = columns[columns.indexOf(feeColumn) + 1];
+    assert.equal(operation.props.label, '操作');
+    const buttons = nodes(operation).filter((node) => node.tag === 'button');
+    assert.deepEqual(buttons.map(text), ['编辑成交', '删除', included ? '设为不计入' : '恢复计入']);
+    for (const button of buttons) {
+      await button.props.onClick();
+      await Vue.nextTick();
+    }
+    assert.deepEqual(actions.slice(-3), [['edit', id, 10, 120, '20.25'], ['delete', id, 10], ['include', id, 10, included]]);
+  }
+  ui.close();
 }
 {
   const ui = harness();
